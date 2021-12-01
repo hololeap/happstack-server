@@ -15,7 +15,7 @@ import qualified Data.Map              as Map
 import Happstack.Server                      ( Request(..), Method(..), Response(..), ServerPart, Headers, RqBody(Body), HttpVersion(..)
                                              , ToMessage(..), HeaderPair(..), ok, dir, simpleHTTP'', composeFilter, noContentLength, matchMethod
                                              , look, getDataFn)
-import Happstack.Server.FileServe.BuildingBlocks (sendFileResponse)
+import Happstack.Server.FileServe.BuildingBlocks (sendFileResponse, combineSafe)
 import Happstack.Server.Cookie
 import Happstack.Server.Internal.Compression
 import Happstack.Server.Internal.Cookie
@@ -39,6 +39,7 @@ allTests =
                                 , pContentDispositionFilename
                                 , applicativeTest
                                 , consumeChunksTest
+                                , combineSafeTest
                                 ]
 
 cookieParserTest :: Test
@@ -296,3 +297,18 @@ applicativeTest =
          pure $ intercalate "," errors
        let ref = "Parameter not found: a,Parameter not found: b"
        assertEqual "getDataFn/ReaderError doesn't short-circuit" ref (unpack (rsBody res))
+
+-- | Make sure 'combineSafe' works correctly
+combineSafeTest :: Test
+combineSafeTest =
+  "combineSafeTest" ~:
+    do r1 <- combineSafe "/var/uploads/" "etc/passwd"
+       r2 <- combineSafe "/var/uploads/" "/etc/passwd"
+       r3 <- combineSafe "/var/uploads/" "../../etc/passwd"
+       r4 <- combineSafe "/var/uploads/" "../uploads/home/../etc/passwd"
+       r5 <- combineSafe "/var/uploads/" "../../../../var/uploads/etc"
+       r1 @?= Just "/var/uploads/etc/passwd"
+       r2 @?= Nothing
+       r3 @?= Nothing
+       r4 @?= Just "/var/uploads/etc/passwd"
+       r5 @?= Just "/var/uploads/etc"
