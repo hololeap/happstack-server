@@ -1,4 +1,5 @@
 {-# LANGUAGE CPP, DeriveDataTypeable, FlexibleContexts, ScopedTypeVariables, Rank2Types #-}
+{-# LANGUAGE ViewPatterns #-}
 -- | Build your own file serving functions
 --
 -- If the functions in "Happstack.Server.FileServe" do not quite do
@@ -43,6 +44,7 @@ module Happstack.Server.FileServe.BuildingBlocks
      -- * Other
      blockDotFiles,
      defaultIxFiles,
+     combineSafeIO,
      combineSafe,
      isSafePath,
      tryIndex,
@@ -55,24 +57,25 @@ module Happstack.Server.FileServe.BuildingBlocks
     ) where
 
 import Control.Exception            as E (IOException, bracket, catch)
-import Control.Monad                (MonadPlus(mzero), msum)
+import Control.Monad                (MonadPlus(mzero), msum, guard)
 import Control.Monad.Trans          (MonadIO(liftIO))
+import Control.Monad.Trans.Maybe    (MaybeT(..))
 import qualified Data.ByteString.Lazy.Char8 as L
 import qualified Data.ByteString.Char8 as S
 import Data.Char                    (toLower)
 import Data.Data                    (Data)
 import Data.Foldable                (toList, foldl')
-import Data.List                    (sort, isPrefixOf)
+import Data.List                    (sort, uncons, isPrefixOf)
 import Data.Maybe                   (fromMaybe)
 import           Data.Map           (Map)
 import qualified Data.Map           as Map
 import Data.Time                    (UTCTime, formatTime, defaultTimeLocale)
-import           Data.Sequence      (Seq ((:|>), (:<|)), (|>), (<|))
+import           Data.Sequence      (Seq ((:|>)), (|>), (<|))
 import qualified Data.Sequence      as Seq
 import Happstack.Server.Monads      (ServerMonad(askRq), FilterMonad, WebMonad)
 import Happstack.Server.Response    (ToMessage(toResponse), ifModifiedSince, forbidden, ok, seeOther)
 import Happstack.Server.Types       (Length(ContentLength), Request(rqPaths, rqUri), Response(SendFile), RsFlags(rsfLength), nullRsFlags, result, resultBS, setHeader)
-import System.Directory             (doesDirectoryExist, doesFileExist, getDirectoryContents, getModificationTime, makeAbsolute)
+import System.Directory             (doesDirectoryExist, doesFileExist, getDirectoryContents, getModificationTime, canonicalizePath)
 import System.FilePath              ((</>), addTrailingPathSeparator, hasDrive, isPathSeparator, joinPath, takeExtension, isValid, normalise, splitDirectories, isAbsolute)
 import System.IO                    (IOMode(ReadMode), hFileSize, hClose, openBinaryFile, withBinaryFile)
 import System.Log.Logger            (Priority(DEBUG), logM)
@@ -318,7 +321,7 @@ serveFileFrom :: (ServerMonad m, FilterMonad Response m, MonadIO m, MonadPlus m)
               -> FilePath                 -- ^ path to the file to serve
               -> m Response
 serveFileFrom root mimeFn fp =
-    combineSafe root fp >>= maybe no yes
+    combineSafeIO root fp >>= maybe no yes
   where
     no  = forbidden $ toResponse "Directory traversal forbidden"
     yes = serveFile mimeFn
@@ -371,6 +374,19 @@ fileServe' serveFn mimeFn indexFn localPath = do
                           then serveFileUsing serveFn mimeFn fp
                           else mzero
 
+-- | Unlike 'combineSafe', this accepts relative roots. It resolves symlinks in
+--   both the root and the result and refuses anything whose real location is
+--   outside the root.
+combineSafeIO :: MonadIO m => FilePath -> FilePath -> m (Maybe FilePath)
+combineSafeIO root path = runMaybeT $ do
+    cRoot <- liftIO $ canonicalizePath root
+    comb <- liftMaybe $ combineSafe cRoot path
+    cComb <- liftIO $ canonicalizePath comb
+    liftMaybe $ combineSafe cRoot cComb
+  where
+    liftMaybe :: Applicative m => Maybe a -> MaybeT m a
+    liftMaybe = MaybeT . pure
+
 -- | Combine two 'FilePath's, ensuring that the resulting path leads to
 -- a file within the first 'FilePath'.
 --
@@ -382,27 +398,25 @@ fileServe' serveFn mimeFn indexFn localPath = do
 -- Nothing
 -- >>> combineSafe "/var/uploads/" "../uploads/home/../etc/passwd"
 -- Just "/var/uploads/etc/passwd"
-combineSafe :: MonadIO m => FilePath -> FilePath -> m (Maybe FilePath)
-combineSafe root path = do
-    root' <- liftIO $ makeAbsolute root
-    let path' = normalise path
-    pure $
-        case combineReduce root' path' of
-            Just combined | root' `isPrefixOf` combined ->
-                Just combined
-            _ ->
-                Nothing
+combineSafe :: FilePath -> FilePath -> Maybe FilePath
+combineSafe root (normalise -> path) = do
+    combined <- combineReduce root path
+    guard $ splitDirectories root `isPrefixOf` toList combined
+    pure $ joinPath $ toList combined
+
   where
+
     -- Combine an absolute path with another path, reducing any @..@ elements
-    combineReduce :: FilePath -> FilePath -> Maybe FilePath
+    combineReduce :: FilePath -> FilePath -> Maybe (Seq FilePath)
     combineReduce r p
-        | isAbsolute r = Just $
+        | isAbsolute r = do
             let splitP = splitDirectories p
                 splitR = splitDirectories r
-                -- Split off the head and re-add it after processing the tail with @go@
-                headP :<| tailP = Seq.fromList splitP
-                headR :<| tailR = Seq.fromList splitR
-            in joinPath $ toList $
+
+            (headP, Seq.fromList -> tailP) <- uncons splitP
+            (headR, Seq.fromList -> tailR) <- uncons splitR
+
+            pure $
                 -- If @p@ is absolute, then process it against the root path, dropping @r@ completely
                 if isAbsolute p
                     then headP <| foldl' go Seq.Empty (toList tailP)

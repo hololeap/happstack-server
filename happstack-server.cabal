@@ -140,6 +140,9 @@ Test-Suite happstack-server-tests
                  base >= 4.8  && < 5,
                  bytestring,
                  containers,
+                 directory,
+                 filepath,
+                 temporary,
                  happstack-server,
                  parsec < 4,
                  zlib
