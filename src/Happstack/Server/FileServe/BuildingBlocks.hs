@@ -413,13 +413,13 @@ combineSafe root (normalise -> path) = do
             let splitP = splitDirectories p
                 splitR = splitDirectories r
 
-            (headP, Seq.fromList -> tailP) <- uncons splitP
+            (headP, tailP) <- uncons splitP
             (headR, Seq.fromList -> tailR) <- uncons splitR
 
             pure $ toList $
                 -- If @p@ is absolute, then process it against the root path, dropping @r@ completely
                 if isAbsolute p
-                    then headP <| foldl' go Seq.Empty (toList tailP)
+                    then headP <| foldl' go Seq.Empty tailP
                     else headR <| foldl' go tailR splitP
         -- If the root is not absolute, it is unclear how to handle arbitrary @..@ elements in a safe way
         | otherwise = Nothing
