@@ -401,13 +401,13 @@ combineSafeIO root path = runMaybeT $ do
 combineSafe :: FilePath -> FilePath -> Maybe FilePath
 combineSafe root (normalise -> path) = do
     combined <- combineReduce root path
-    guard $ splitDirectories root `isPrefixOf` toList combined
-    pure $ joinPath $ toList combined
+    guard $ splitDirectories root `isPrefixOf` combined
+    pure $ joinPath combined
 
   where
 
     -- Combine an absolute path with another path, reducing any @..@ elements
-    combineReduce :: FilePath -> FilePath -> Maybe (Seq FilePath)
+    combineReduce :: FilePath -> FilePath -> Maybe [FilePath]
     combineReduce r p
         | isAbsolute r = do
             let splitP = splitDirectories p
@@ -416,7 +416,7 @@ combineSafe root (normalise -> path) = do
             (headP, Seq.fromList -> tailP) <- uncons splitP
             (headR, Seq.fromList -> tailR) <- uncons splitR
 
-            pure $
+            pure $ toList $
                 -- If @p@ is absolute, then process it against the root path, dropping @r@ completely
                 if isAbsolute p
                     then headP <| foldl' go Seq.Empty (toList tailP)
